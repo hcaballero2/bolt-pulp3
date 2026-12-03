@@ -11,6 +11,7 @@ gem 'bindata'
 gem 'down'
 gem 'logging'
 gem 'pry'
+gem 'ostruct'
 
 group :development do
   gem 'puppet-lint'

@@ -10,6 +10,7 @@ gem 'pulp_rpm_client'
 gem 'bindata'
 gem 'down'
 gem 'logging'
+gem 'ostruct'
 
 gem 'puppet-debugger', '~> 0.2'
 gem 'pry', '~> 0.13'

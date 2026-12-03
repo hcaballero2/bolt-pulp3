@@ -5,6 +5,7 @@ require 'uri'
 require 'yaml'
 require 'fileutils'
 require 'tempfile'
+require 'ostruct'
 
 # Workaround to let bundler run bolt
 BOLT_CMD=(<<~CLEAN_BOLT_ENV
@@ -638,6 +639,25 @@ class Pulp3RpmRepoSlimmer
     @RepoVersionsAPI.read(publication.repository_version)
   end
 
+  # Fetch every page of a Pulp list endpoint and return all of its results.
+  #
+  # The block receives the paging params (`limit:` and `offset:`) to merge
+  # into its query, and returns one paginated response.  Paging stops on an
+  # empty page or when the response has no `_next` page.
+  def paginate(limit: 100)
+    results = []
+    offset = 0
+    loop do
+      page = yield({ limit: limit, offset: offset })
+      rows = page.results || []
+      results += rows
+      offset += rows.size
+      @log.verbose("  pagination: total considered: #{offset}/#{page.count}")
+      break if rows.empty? || page._next.nil?
+    end
+    results
+  end
+
   def modmd_reqs_to_hashes( modmd_reqs )
     reqs = modmd_reqs.map do |x|
       y = x['stream'].split(':')
@@ -658,28 +678,13 @@ class Pulp3RpmRepoSlimmer
       return []
     end
     reqs = modmd_reqs_to_hashes( modmd_reqs ).uniq
-    limit = 100
-    results = []
 
-    api_results = []
-    api_result_count = nil
-    offset = 0
-    next_url = nil
-
-    until offset > 0 && next_url.nil? do
-      @log.verbose( "  pagination: #{offset}#{api_result_count ? ", total considered: #{offset}/#{api_result_count}" : ''} ")
-
-      paginated_response_list = @ContentModulemdDefaultsAPI.list({
+    api_results = paginate do |paging|
+      @ContentModulemdDefaultsAPI.list({
         repository_version: repo_version_href,
         name__in: reqs.map{|x| x[:name] },
         stream__in: reqs.map{|x| x[:stream] },
-      })
-      selected_results = paginated_response_list.results || []
-      api_results += selected_results
-      offset += selected_results.size
-      next_url = paginated_response_list._next
-      api_result_count = paginated_response_list.count
-      require 'pry'; binding.pry if paginated_response_list.results.size == 0
+      }.merge(paging))
     end
 
     # Not all modules have defaults
@@ -701,45 +706,29 @@ class Pulp3RpmRepoSlimmer
     end
     reqs = modmd_reqs_to_hashes( modmd_reqs ).uniq
 
-    limit = 100
-    results = []
-
-    api_results = []
-    api_result_count = nil
-    offset = 0
-    next_url = nil
-
-    until offset > 0 && next_url.nil? do
-      @log.verbose( "  pagination: #{offset}#{api_result_count ? ", total considered: #{offset}/#{api_result_count}" : ''} ")
-
-
-      paginated_response_list = @ContentModulemdsAPI.list({
+    all_results = paginate do |paging|
+      @ContentModulemdsAPI.list({
         repository_version: repo_version_href,
         # In this case, the *__in: params take an actual array and *not( a
         # comma-delmited string:
         name__in: reqs.map{|x| x[:name] },
         stream__in: reqs.map{|x| x[:stream] },
         fields: 'name,stream,version,context,arch,pulp_href',
-      })
+      }.merge(paging))
+    end
 
-      # GET rpm/modulmds/ does not accept query parameters to filter by module
-      # version, context, or arch, so we do it with the results
-      selected_results = paginated_response_list.results.select do |x|
-        reqs.any? do |r|
-          ns_ok = x.name == r[:name] && x.stream == r[:stream]
-          # V:C:A are optional fields in the yaml file's modules
-          # so only fail if they aren specified bu don't match
-          v_ok = r[:version] ? x.version == r[:version]: true
-          c_ok = r[:context] ? x.context == r[:context] : true
-          a_ok = r[:arch] ? x.arch == r[:arch] : true
-          ns_ok && v_ok && c_ok && a_ok
-        end
-      end || []
-      api_results += selected_results
-      offset += selected_results.size
-      next_url = paginated_response_list._next
-      api_result_count = paginated_response_list.count
-      require 'pry'; binding.pry if paginated_response_list.results.size == 0
+    # GET rpm/modulmds/ does not accept query parameters to filter by module
+    # version, context, or arch, so we do it with the results
+    api_results = all_results.select do |x|
+      reqs.any? do |r|
+        ns_ok = x.name == r[:name] && x.stream == r[:stream]
+        # V:C:A are optional fields in the yaml file's modules
+        # so only fail if they aren specified bu don't match
+        v_ok = r[:version] ? x.version == r[:version]: true
+        c_ok = r[:context] ? x.context == r[:context] : true
+        a_ok = r[:arch] ? x.arch == r[:arch] : true
+        ns_ok && v_ok && c_ok && a_ok
+      end
     end
 
     repo = @ReposAPI.read(File.dirname(File.dirname(repo_version_href))+'/')
@@ -774,30 +763,15 @@ class Pulp3RpmRepoSlimmer
       return []
     end
     reqs = pkggrp_reqs.map{|x| x['id'] }
-    limit = 100
-    results = []
     repo = @ReposAPI.read(File.dirname(File.dirname(repo_version_href))+'/')
 
-    api_results = []
-    api_result_count = nil
-    offset = 0
-    next_url = nil
-
-    until offset > 0 && next_url.nil? do
-      @log.verbose( "  pagination: #{offset}#{api_result_count ? ", total considered: #{offset}/#{api_result_count}" : ''} ")
-
-      paginated_response_list = @ContentPackagegroupsAPI.list({
+    all_results = paginate do |paging|
+      @ContentPackagegroupsAPI.list({
         repository_version: repo_version_href,
         fields: 'id,name,packages,description,digest,pulp_href',
-      })
-
-      selected_results = paginated_response_list.results.select{|x| reqs.include?(x.id) } || []
-      api_results += selected_results
-      offset += selected_results.size
-      next_url = paginated_response_list._next
-      api_result_count = paginated_response_list.count
-      require 'pry'; binding.pry if paginated_response_list.results.size == 0
+      }.merge(paging))
     end
+    api_results = all_results.select{|x| reqs.include?(x.id) }
 
     # Check that we found all reqs
     missing = reqs - api_results.map{|x| x.id }
@@ -831,7 +805,6 @@ class Pulp3RpmRepoSlimmer
     results = []
     repo = @ReposAPI.read(File.dirname(File.dirname(repo_version_href))+'/')
 
-    api_result_count = nil
     queried_rpms_count = 0
 
     # The API can only look for so many RPMs at a time, so query in batches
@@ -839,27 +812,16 @@ class Pulp3RpmRepoSlimmer
       @log.verbose("Querying RPMs by name, batch: #{queried_rpms_count+1}-#{queried_rpms_count+slice_of_rpms.size}/#{rpm_reqs.size}")
       rpm_names = slice_of_rpms.map{|r| r['name']}
       queried_rpms_count += rpm_names.size
-      offset = 0
-      next_url = nil
 
-      until offset > 0 && next_url.nil? do
-        @log.verbose( "  pagination: #{offset}#{api_result_count ? ", total considered: #{offset}/#{api_result_count}" : ''} ")
-
-        paginated_package_response_list = @ContentPackagesAPI.list({
+      api_results += paginate(limit: limit) do |paging|
+        @ContentPackagesAPI.list({
           name__in: rpm_names,
           repository_version: repo_version_href,
           # TODO is this reasonable?
           arch__in: ['noarch','x86_64','i686'],
           fields: 'epoch,name,version,release,arch,pulp_href,location_href',
-          limit: limit,
-          offset: offset,
           order: 'version',
-        })
-        api_results += paginated_package_response_list.results
-        offset += paginated_package_response_list.results.size
-        next_url = paginated_package_response_list._next
-        api_result_count = paginated_package_response_list.count
-        require 'pry'; binding.pry if paginated_package_response_list.results.size == 0
+        }.merge(paging))
       end
     end
 
@@ -1073,8 +1035,15 @@ require 'pry'; binding.pry unless rpm_rpm_repository_version_href
       # Useful EL8-only options: --remote-time --norepopath
       PATH_TO_LOCAL_MIRROR="$PWD/_download_path/#{@build_name}"
       mkdir -p "$PATH_TO_LOCAL_MIRROR"
+
+      # dnf 4 needs --downloadcomps to also write comps.xml; dnf 5 has no such option
+      DOWNLOADCOMPS_OPT=''
+      if dnf reposync --help 2>&1 | grep -q -- '--downloadcomps'; then
+        DOWNLOADCOMPS_OPT='--downloadcomps'
+      fi
+
       dnf reposync \\
-        --download-metadata --downloadcomps \\
+        --download-metadata $DOWNLOADCOMPS_OPT \\
         --download-path "$PATH_TO_LOCAL_MIRROR" \\
         --setopt=reposdir=/dev/null \\
       REPOSYNC_CMD
@@ -1104,7 +1073,7 @@ require 'pry'; binding.pry unless rpm_rpm_repository_version_href
       repo_gpgcheck=${REPOS_REPOGPGPCHECK:-0}
       REPO
 
-      if [[ $repo == SIMP ]]; then
+      if [ "$repo" = SIMP ]; then
         cd "$PATH_TO_LOCAL_MIRROR"
         ln -s SIMP simp
         printf "\nSymlinked '$repo' as 'simp'\n"
@@ -1191,32 +1160,14 @@ require 'pry'; binding.pry unless rpm_rpm_repository_version_href
     slim_repos.each do |repo_name, data|
       rpm_rpm_repository_version =  get_repo_version_from_distro(repo_name)
 
-      api_results = []
-      api_result_count = nil
-      limit = 100
-      offset = 0
-      next_url = nil
       @log.verbose( "Getting versions info for repo #{data[:source_repo_unique_name]}:")
 
-      first=true
-      until offset > 0 && next_url.nil? do
-        ###@log.debug( "  pagination: #{offset}#{api_result_count ? ", total considered: #{offset}/#{api_result_count}" : ''} ")
-        @log.verbose( "  pagination: #{offset}#{api_result_count ? ", total considered: #{offset}/#{api_result_count}" : ''} ")
-
-        paginated_package_response_list = @ContentPackagesAPI.list({
+      api_results = paginate do |paging|
+        @ContentPackagesAPI.list({
           repository_version: rpm_rpm_repository_version.pulp_href,
           fields: 'epoch,name,version,release,arch,pulp_href,location_href,rpm_license,rpm_packager,rpm_vendor,summary,sha256,url,is_modular',
-          limit: limit,
-          offset: offset,
           order: 'version',
-        })
-        api_results += paginated_package_response_list.results
-        offset += paginated_package_response_list.results.size
-        next_url = paginated_package_response_list._next
-        api_result_count = paginated_package_response_list.count
-
-        break if offset == 0 && next_url.nil? && first
-        first=false
+        }.merge(paging))
       end
 
       repo_to_mirror = repos_to_mirror[data[:source_repo_unique_name]]
