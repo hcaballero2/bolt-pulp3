@@ -5,6 +5,7 @@ require 'uri'
 require 'yaml'
 require 'fileutils'
 require 'tempfile'
+require 'ostruct'
 
 # Workaround to let bundler run bolt
 BOLT_CMD=(<<~CLEAN_BOLT_ENV
@@ -679,7 +680,7 @@ class Pulp3RpmRepoSlimmer
       offset += selected_results.size
       next_url = paginated_response_list._next
       api_result_count = paginated_response_list.count
-      require 'pry'; binding.pry if paginated_response_list.results.size == 0
+      break if selected_results.empty?
     end
 
     # Not all modules have defaults
@@ -739,7 +740,7 @@ class Pulp3RpmRepoSlimmer
       offset += selected_results.size
       next_url = paginated_response_list._next
       api_result_count = paginated_response_list.count
-      require 'pry'; binding.pry if paginated_response_list.results.size == 0
+      break if selected_results.empty?
     end
 
     repo = @ReposAPI.read(File.dirname(File.dirname(repo_version_href))+'/')
@@ -796,7 +797,7 @@ class Pulp3RpmRepoSlimmer
       offset += selected_results.size
       next_url = paginated_response_list._next
       api_result_count = paginated_response_list.count
-      require 'pry'; binding.pry if paginated_response_list.results.size == 0
+      break if selected_results.empty?
     end
 
     # Check that we found all reqs
@@ -859,7 +860,7 @@ class Pulp3RpmRepoSlimmer
         offset += paginated_package_response_list.results.size
         next_url = paginated_package_response_list._next
         api_result_count = paginated_package_response_list.count
-        require 'pry'; binding.pry if paginated_package_response_list.results.size == 0
+        break if paginated_package_response_list.results.empty?
       end
     end
 
@@ -1073,8 +1074,15 @@ require 'pry'; binding.pry unless rpm_rpm_repository_version_href
       # Useful EL8-only options: --remote-time --norepopath
       PATH_TO_LOCAL_MIRROR="$PWD/_download_path/#{@build_name}"
       mkdir -p "$PATH_TO_LOCAL_MIRROR"
+
+      # dnf 4 needs --downloadcomps to also write comps.xml; dnf 5 has no such option
+      DOWNLOADCOMPS_OPT=''
+      if dnf reposync --help 2>&1 | grep -q -- '--downloadcomps'; then
+        DOWNLOADCOMPS_OPT='--downloadcomps'
+      fi
+
       dnf reposync \\
-        --download-metadata --downloadcomps \\
+        --download-metadata $DOWNLOADCOMPS_OPT \\
         --download-path "$PATH_TO_LOCAL_MIRROR" \\
         --setopt=reposdir=/dev/null \\
       REPOSYNC_CMD
